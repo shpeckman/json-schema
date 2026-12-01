@@ -823,15 +823,29 @@ module JSON::Schema
       @nodes.each do |node|
         branch = [] of Error
         node.check(value, path, branch, nil)
-        discriminators = branch.count { |e| e.keyword.in?("const", "type", "enum") && e.instance_location.size > 0 }
-        depth = branch.max_of? { |e| e.instance_location.count('/') } || 0
-        score = {discriminators, -depth, branch.size}
+        here = path.to_s
+        mismatches = branch.count { |error| mismatch?(error, here) }
+        depth = branch.max_of? { |error| error.instance_location.count('/') } || 0
+        score = {mismatches, -depth, branch.size}
         if (score <=> best_score) < 0
           best, best_score = branch, score
         end
       end
       errors << Error.new(path.to_s, "#{@location}/#{@kind}", @kind, "Does not match any allowed schema")
-      errors.concat(best) if best
+      # A branch meant for other values would only mislead.
+      errors.concat(best) if best && best_score[0].zero?
+    end
+
+    # Returns true when *error* shows the branch is meant for other values: the value at *here*
+    # has another type, or it or one of its properties fails a `const`. Errors deeper down mean
+    # the branch fits and a nested value is wrong.
+    private def mismatch?(error : Error, here : String) : Bool
+      location = error.instance_location
+      case error.keyword
+      when "type"  then location == here
+      when "const" then location == here || location.rpartition('/')[0] == here
+      else              false
+      end
     end
   end
 

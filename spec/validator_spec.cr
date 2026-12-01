@@ -86,6 +86,24 @@ describe JSON::Schema::Validator do
     errors.last.schema_location.should eq("urn:json-schema:root#/oneOf/1/required")
   end
 
+  it "reports the branch whose discriminator matches over one with fewer errors" do
+    v = validator(%({"oneOf": [
+      {"properties": {"kind": {"const": "a"}}},
+      {"properties": {"kind": {"const": "b"}, "y": {"type": "string"}, "z": {"type": "string"}}}
+    ]}))
+    errors = v.validate(json(%({"kind": "b", "y": 1, "z": 2})))
+    errors.map(&.instance_location).should eq(["", "/y", "/z"])
+  end
+
+  it "reports no branch errors when every branch is meant for other values" do
+    v = validator(%({"oneOf": [
+      {"properties": {"kind": {"const": "a"}}},
+      {"properties": {"kind": {"const": "b"}}}
+    ]}))
+    errors = v.validate(json(%({"kind": "c"})))
+    errors.map(&.message).should eq(["Does not match any allowed schema"])
+  end
+
   it "tracks unevaluatedProperties through applicators" do
     v = validator(%({"allOf": [{"properties": {"a": true}}],
                      "oneOf": [{"properties": {"b": true}}, {"properties": {"c": true}, "required": ["c"]}],
