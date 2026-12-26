@@ -96,8 +96,6 @@ end
 
 On a property with several types, each argument applies to the types it concerns: `minimum` to the numbers, `pattern` and `min_length` to the strings. A numeric `format` (`int64`, `double`, …) goes to the numbers, any other to the strings. A `type` replaces all the types of the union.
 
-On a string, number, boolean, `Time` or `UUID` property, `type` replaces the type and the format that comes with it, and the other arguments are kept.
-
 ```crystal
 struct Product
   include JSON::Serializable
@@ -109,6 +107,8 @@ end
 Product.json_schema
 # {type: "object", properties: {id: {anyOf: [{type: "integer", format: "Int32", minimum: 1}, {type: "string", minLength: 2}]}}, required: ["id"]}
 ```
+
+On a string, number, boolean, `Time` or `UUID` property, `type` replaces the type and the format that comes with it, and the other arguments are kept.
 
 for anything too confusing it falls back to a generic `{ type: "object" }` however this should only happen in some cases where you've inherited generic objects. e.g. `class Me < Hash(String, Int32)` (although this case is handled correctly)
 
