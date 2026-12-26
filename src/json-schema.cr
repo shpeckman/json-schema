@@ -2,6 +2,7 @@ require "json"
 require "uuid"
 require "./json-schema/definitions"
 require "./json-schema/validator"
+require "./json-schema/jsonl"
 
 module JSON
   module Schema

@@ -148,4 +148,26 @@ validator = registry.validator("https://example.com/main.json#/$defs/Item")
 
 Each `JSON::Schema::Error` holds the JSON Pointer of the failing value (`instance_location`), the absolute URI of the failing keyword (`schema_location`), the keyword and a message. When no `oneOf`/`anyOf` branch matches, the errors of the closest branch follow the combinator's own error.
 
+### JSON Lines
+
+A validator also checks JSON Lines (JSONL, NDJSON) documents, applying the schema to each line. The source is an `IO` or a `String` holding the document.
+
+```crystal
+validator = JSON::Schema::Validator.new(JSON.parse(%({"type": "object", "required": ["name"]})))
+source = %({"name": "a"}\n{}\n{"name":\n)
+
+validator.valid_jsonl?(source)                 # => false, stops at the first failing line
+validator.validate_jsonl(source).map(&.number) # => [2, 3]
+validator.validate_jsonl(source).each { |line| puts line }
+
+# Reads one line at a time and yields valid lines too
+validator.each_jsonl(IO::Memory.new(source)) do |line|
+  puts line.value if line.valid?
+end
+```
+
+Each `JSON::Schema::Line` holds the 1-based line `number`, the parsed `value` and the `errors`. A line that is not valid JSON has a `nil` value and one error with the keyword `parse`; the lines after it are still checked. Blank lines are skipped but counted.
+
+### Supported keywords
+
 Supported keywords: `$ref`, `$defs`, `$id`, `$anchor`, `type`, `enum`, `const`, `properties`, `patternProperties`, `additionalProperties`, `unevaluatedProperties`, `required`, `dependentRequired`, `propertyNames`, `minProperties`, `maxProperties`, `prefixItems`, `items`, `additionalItems`, `contains`, `minContains`, `maxContains`, `minItems`, `maxItems`, `uniqueItems`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`, and boolean schemas. `format` is an annotation unless the registry is built with `Registry.new(assert_formats: true)` (or `Validator.new(schema, assert_formats: true)`); then `date-time`, `date`, `time`, `email`, `uri`, `uri-reference`, `uuid`, `ipv4`, `ipv6`, `hostname` and `regex` are checked. Other keywords (`$schema`, `default`, annotations, `unevaluatedItems`, `$dynamicRef`) are ignored. `pattern` uses PCRE2 with search semantics. Lengths count code points.
