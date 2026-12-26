@@ -251,3 +251,30 @@ struct NilableArgumentsExample
   @[JSON::Field(description: "either")]
   getter mixed : String | Int32 | Nil
 end
+
+struct UnionArgumentsExample
+  include JSON::Serializable
+
+  @[JSON::Field(min_length: 2, pattern: "^a", minimum: 1, description: "name or number")]
+  getter id : String | Int32
+  @[JSON::Field(min_length: 2, minimum: 1)]
+  getter optional : String | Int32 | Nil
+  @[JSON::Field(minimum: 1)]
+  getter fallback : String | Int32 = 5
+  @[JSON::Field(exclusive_minimum: 0, maximum: 9)]
+  getter bounded : Int32 | Float64 | Nil
+  @[JSON::Field(format: "email")]
+  getter contact : String | Int32 | Nil
+  @[JSON::Field(format: "int64")]
+  getter size : String | Int32 | Nil
+  @[JSON::Field(format: "date")]
+  getter day : Time | Bool | Nil
+  @[JSON::Field(type: "integer", minimum: 1, description: "seconds")]
+  getter typed : String | Int32
+  @[JSON::Field(type: "integer", minimum: 1, description: "seconds")]
+  getter typed_optional : String | Int32 | Nil
+  @[JSON::Field(minimum: 1, description: "free form")]
+  getter anything : JSON::Any | String | Nil
+  @[JSON::Field(min_length: 2)]
+  getter reference : AllDefaultsExample | String | Nil
+end
