@@ -162,6 +162,16 @@ describe JSON::Schema::Registry do
     copy.validator("https://example.com/b.json").valid?(json("1")).should be_false
     base.includes?("https://example.com/b.json").should be_false
   end
+
+  it "raises for an unresolvable reference until it is added" do
+    registry = JSON::Schema::Registry.new.add(%({"$ref": "urn:b"}), "urn:a")
+    2.times do
+      expect_raises(JSON::Schema::InvalidSchemaError, "Unknown schema urn:b") { registry.validator("urn:a") }
+    end
+
+    registry.add(%({"type": "string"}), "urn:b")
+    registry.validator("urn:a").valid?(json("1")).should be_false
+  end
 end
 
 describe "format assertion" do
