@@ -214,7 +214,8 @@ module JSON::Schema
   private class Node
     @keywords = [] of Keyword
     @accept : Bool? = nil
-    @unevaluated : Node? = nil
+    @unevaluated_properties : Node? = nil
+    @unevaluated_items : Node? = nil
 
     def initialize(@location : String)
     end
@@ -233,13 +234,14 @@ module JSON::Schema
         end
         compiler = Compiler.new(registry, raw, base, @location)
         @keywords = compiler.keywords
-        @unevaluated = compiler.unevaluated
+        @unevaluated_properties = compiler.unevaluated_properties
+        @unevaluated_items = compiler.unevaluated_items
       else
         raise InvalidSchemaError.new("Schema at #{@location} must be an object or boolean")
       end
     end
 
-    def check(value : JSON::Any, path : Path, errors : Array(Error)?, seen : Set(String)?) : Bool
+    def check(value : JSON::Any, path : Path, errors : Array(Error)?, seen : Set(String | Int32)?) : Bool
       if accept = @accept
         return accept
       elsif accept == false
@@ -247,8 +249,10 @@ module JSON::Schema
         return false
       end
 
-      unevaluated = @unevaluated
-      local = unevaluated && value.as_h? ? Set(String).new : seen
+      hash = value.as_h?
+      array = value.as_a?
+      rule = hash ? @unevaluated_properties : array ? @unevaluated_items : nil
+      local = rule ? Set(String | Int32).new : seen
       ok = true
       @keywords.each do |keyword|
         next if keyword.check(value, path, errors, local)
@@ -256,19 +260,14 @@ module JSON::Schema
         ok = false
       end
 
-      if unevaluated && local && (hash = value.as_h?)
-        hash.each do |key, item|
-          next if local.includes?(key)
-          path.push(key)
-          good = unevaluated.check(item, path, nil, nil)
-          if good
-            local << key
-          elsif errors
-            errors << Error.new(path.to_s, "#{@location}/unevaluatedProperties", "unevaluatedProperties",
-              "Property #{key.inspect} is not allowed")
-          end
-          path.pop
-          next if good
+      if rule && local
+        hash.try &.each do |key, item|
+          next if check_unevaluated(rule, "unevaluatedProperties", "Property", key, item, path, errors, local)
+          return false unless errors
+          ok = false
+        end
+        array.try &.each_with_index do |item, index|
+          next if check_unevaluated(rule, "unevaluatedItems", "Item", index, item, path, errors, local)
           return false unless errors
           ok = false
         end
@@ -276,11 +275,25 @@ module JSON::Schema
       end
       ok
     end
+
+    private def check_unevaluated(rule : Node, keyword : String, label : String, key : String | Int32, item : JSON::Any, path : Path, errors : Array(Error)?, seen : Set(String | Int32)) : Bool
+      return true if seen.includes?(key)
+      path.push(key)
+      good = rule.check(item, path, nil, nil)
+      if good
+        seen << key
+      elsif errors
+        errors << Error.new(path.to_s, "#{@location}/#{keyword}", keyword, "#{label} #{key.inspect} is not allowed")
+      end
+      path.pop
+      good
+    end
   end
 
   private class Compiler
     getter keywords = [] of Keyword
-    getter unevaluated : Node? = nil
+    getter unevaluated_properties : Node? = nil
+    getter unevaluated_items : Node? = nil
 
     def initialize(@registry : Registry, @schema : Hash(String, JSON::Any), @base : String, @location : String)
       compile_type
@@ -342,12 +355,17 @@ module JSON::Schema
           @keywords << DependentRequiredKeyword.new(@location, key, names.as_a.map(&.as_s))
         end
       end
+      if dependent = @schema["dependentSchemas"]?
+        dependent.as_h.each do |key, schema|
+          @keywords << DependentSchemasKeyword.new(@location, key, sub("dependentSchemas/#{Schema.escape(key)}", schema))
+        end
+      end
       if names = @schema["propertyNames"]?
         @keywords << PropertyNamesKeyword.new(@location, sub("propertyNames", names))
       end
       min, max = count("minProperties"), count("maxProperties")
       @keywords << SizeKeyword.new(@location, :properties, min, max) if min || max
-      @unevaluated = @schema["unevaluatedProperties"]?.try { |v| sub("unevaluatedProperties", v) }
+      @unevaluated_properties = @schema["unevaluatedProperties"]?.try { |v| sub("unevaluatedProperties", v) }
     end
 
     private def compile_array : Nil
@@ -367,6 +385,7 @@ module JSON::Schema
       min, max = count("minItems"), count("maxItems")
       @keywords << SizeKeyword.new(@location, :items, min, max) if min || max
       @keywords << UniqueKeyword.new(@location) if @schema["uniqueItems"]?.try(&.as_bool?)
+      @unevaluated_items = @schema["unevaluatedItems"]?.try { |v| sub("unevaluatedItems", v) }
     end
 
     private def compile_number : Nil
@@ -419,7 +438,7 @@ module JSON::Schema
     def initialize(@location : String)
     end
 
-    abstract def check(value : JSON::Any, path : Path, errors : Array(Error)?, seen : Set(String)?) : Bool
+    abstract def check(value : JSON::Any, path : Path, errors : Array(Error)?, seen : Set(String | Int32)?) : Bool
 
     protected def fail(path : Path, errors : Array(Error)?, keyword : String, message : String) : Bool
       errors << Error.new(path.to_s, "#{@location}/#{keyword}", keyword, message) if errors
@@ -550,6 +569,17 @@ module JSON::Schema
     end
   end
 
+  private class DependentSchemasKeyword < Keyword
+    def initialize(location : String, @key : String, @node : Node)
+      super(location)
+    end
+
+    def check(value, path, errors, seen) : Bool
+      return true unless (hash = value.as_h?) && hash.has_key?(@key)
+      @node.check(value, path, errors, seen)
+    end
+  end
+
   private class PropertyNamesKeyword < Keyword
     def initialize(location : String, @node : Node)
       super(location)
@@ -611,6 +641,7 @@ module JSON::Schema
       ok = true
       array.each_with_index do |item, i|
         node = @prefix[i]? || @rest || break
+        seen << i if seen
         next if child(node, item, i, path, errors)
         return false unless errors
         ok = false
@@ -626,7 +657,12 @@ module JSON::Schema
 
     def check(value, path, errors, seen) : Bool
       array = value.as_a? || return true
-      matches = array.count { |item| @node.check(item, path, nil, nil) }
+      matches = 0
+      array.each_with_index do |item, i|
+        next unless @node.check(item, path, nil, nil)
+        matches += 1
+        seen << i if seen
+      end
       return fail(path, errors, "contains", "Expected at least #{@min} matching items") if matches < @min
       if (max = @max) && matches > max
         return fail(path, errors, "maxContains", "Expected at most #{max} matching items")
@@ -808,9 +844,9 @@ module JSON::Schema
     private def some_of(value, path, errors, seen) : Bool
       one = @kind == "oneOf"
       passed = 0
-      found = seen && Set(String).new
+      found = seen && Set(String | Int32).new
       @nodes.each do |node|
-        branch = found && Set(String).new
+        branch = found && Set(String | Int32).new
         next unless node.check(value, path, nil, branch)
         passed += 1
         found.concat(branch) if found && branch
@@ -879,7 +915,7 @@ module JSON::Schema
     end
 
     def check(value, path, errors, seen) : Bool
-      branch = seen && Set(String).new
+      branch = seen && Set(String | Int32).new
       if @if.check(value, path, nil, branch)
         ok = @then.try(&.check(value, path, errors, branch)) != false
       else

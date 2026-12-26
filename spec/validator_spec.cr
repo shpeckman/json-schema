@@ -113,6 +113,50 @@ describe JSON::Schema::Validator do
     v.validate(json(%({"d": 2}))).map(&.instance_location).should eq(["/d"])
   end
 
+  it "tracks unevaluatedItems through applicators" do
+    v = validator(%({"$defs": {"pair": {"prefixItems": [true, true]}},
+                     "$ref": "#/$defs/pair",
+                     "anyOf": [{"prefixItems": [true, true, {"type": "string"}]}, true],
+                     "if": {"minItems": 5}, "then": {"items": true},
+                     "contains": {"const": 7},
+                     "unevaluatedItems": {"type": "boolean"}}))
+    v.valid?(json(%([1, 7]))).should be_true
+    v.valid?(json(%([1, 7, "a", true]))).should be_true
+    v.valid?(json(%([1, 2, "a", 7]))).should be_true
+    v.valid?(json(%([1, 7, "a", 4]))).should be_false
+    v.valid?(json(%([7, 2, 3, 4, 5]))).should be_true
+
+    error = v.validate(json(%([1, 7, 3]))).first
+    error.instance_location.should eq("/2")
+    error.schema_location.should end_with("#/unevaluatedItems")
+    error.message.should eq("Item 2 is not allowed")
+  end
+
+  it "keeps unevaluatedItems of nested arrays and failed branches apart" do
+    v = validator(%({"prefixItems": [{"items": true}], "unevaluatedItems": false}))
+    v.valid?(json(%([[1, 2, 3]]))).should be_true
+    v.valid?(json(%([[1, 2, 3], 4]))).should be_false
+
+    v = validator(%({"anyOf": [{"items": {"type": "string"}}, {"prefixItems": [true]}], "unevaluatedItems": false}))
+    v.valid?(json(%(["a", "b"]))).should be_true
+    v.valid?(json(%([1, "b"]))).should be_false
+
+    v = validator(%({"allOf": [{"prefixItems": [true], "unevaluatedItems": true}], "unevaluatedItems": false}))
+    v.valid?(json(%([1, 2, 3]))).should be_true
+  end
+
+  it "applies dependentSchemas when the property is present" do
+    v = validator(%({"properties": {"card": true},
+                     "dependentSchemas": {"card": {"properties": {"address": {"type": "string"}}, "required": ["address"]}},
+                     "unevaluatedProperties": false}))
+    v.valid?(json("{}")).should be_true
+    v.valid?(json("[]")).should be_true
+    v.valid?(json(%({"card": 1, "address": "x"}))).should be_true
+    v.valid?(json(%({"address": "x"}))).should be_false
+    v.valid?(json(%({"card": 1}))).should be_false
+    v.validate(json(%({"card": 1, "address": 2}))).map(&.instance_location).should eq(["/address"])
+  end
+
   it "resolves local refs, anchors and recursion" do
     v = validator(%({"$defs": {"node": {"$anchor": "node", "type": "object",
                        "properties": {"next": {"$ref": "#node"}, "v": {"$ref": "#/$defs/num"}}},

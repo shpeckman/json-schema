@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.4.0] - 2026-12-26
+
+### Added
+
+- enforce unevaluatedItems and dependentSchemas
+
+### Fixed
+
+- raise on every call for an unresolvable schema
+
 ## [2.3.2] - 2026-12-26
 
 ### Fixed
