@@ -38,16 +38,17 @@ module JSON
               {% converter = details[1] %}
               {% args = details[2] %}
               {% nullable = details[3] && !ivar.nilable? %}
+              {% members = ivar.union? ? ivar.union_types.reject { |type| type <= ::Nil } : [ivar] %}
               {% key_str = key.stringify %}
               {% key = key_str.includes?('@') || key_str.includes?('-') || key_str.includes?(' ') || key_str.starts_with?('$') ? key_str : key %}
-              {% if ivar < Enum && converter %}
+              {% if converter && members.size == 1 && members[0] < Enum %}
                 # we don't specify the type of the enum as we don't know what will be output
                 # all we know is that it can be parsed as JSON
                 {{key}}: { enum: [
-                  {% for const in ivar.constants %}
-                    JSON.parse({{converter.resolve}}.to_json({{ivar.name}}::{{const}}).as(String)),
+                  {% for const in members[0].constants %}
+                    JSON.parse({{converter.resolve}}.to_json({{members[0].name}}::{{const}}).as(String)),
                   {% end %}
-                  {% if nullable %}
+                  {% if nullable || ivar.nilable? %}
                     JSON::Any.new(nil),
                   {% end %}
                 ]},
@@ -87,15 +88,8 @@ module JSON
         {% if accepts_any %}
           # anything will validate, null included, so other union members add nothing
           {% if description %}{ description: {{description}} }{% else %}::NamedTuple.new{% end %}
-        {% elsif nullable && !nillable && (klass.union? || !openapi.nil?) %}
-          ::JSON::Schema.introspect(Union({{klass}}, Nil), {{args}}, {{openapi}}, {{refs}})
         {% elsif nullable && !nillable %}
-          # the description applies to the property, the other arguments to the type
-          {% if description %}{% args[:description] = nil %}{% end %}
-          { anyOf: {
-            ::JSON::Schema.introspect({{klass}}, {{args}}, {{openapi}}, {{refs}}),
-            { type: "null" },
-          }{% if description %}, description: {{description}}{% end %} }
+          ::JSON::Schema.introspect(Union({{klass}}, Nil), {{args}}, {{openapi}}, {{refs}})
         {% elsif klass <= Array || klass <= Set %}
           {% if klass.type_vars.size == 1 %}
             %has_items = ::JSON::Schema.introspect({{klass.type_vars[0]}}, nil, {{openapi}}, {{refs}})
@@ -116,11 +110,15 @@ module JSON
             {% end %}
           {% end %}
         {% elsif klass.union? %}
+          # with null as the only other member, the arguments can only be meant for the type.
+          # The description applies to the property as a whole
+          {% member_args = nillable && klass.union_types.size == 2 ? args : nil %}
+          {% if member_args && description %}{% member_args[:description] = nil %}{% end %}
           # OpenAPI 3.0 only applies nullable alongside a type, so each member is made nullable
           { anyOf: {
             {% for type in klass.union_types %}
               {% if openapi.nil? %}
-                ::JSON::Schema.introspect({{type}}, nil, {{openapi}}, {{refs}}),
+                ::JSON::Schema.introspect({{type}}, {{type <= ::Nil ? nil : member_args}}, {{openapi}}, {{refs}}),
               {% elsif type.stringify != "Nil" %}
                 ::JSON::Schema.introspect({{ nillable ? "Union(#{type}, Nil)".id : type }}, nil, {{openapi}}, {{refs}}),
               {% end %}

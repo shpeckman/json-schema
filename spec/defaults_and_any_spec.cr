@@ -14,7 +14,7 @@ describe JSON::Schema do
         properties: {
           name:  {type: "string"},
           count: {anyOf: { {type: "integer", format: "Int32"}, {type: "null"} }},
-          tags:  {anyOf: { {type: "array", items: {type: "string"}}, {type: "null"} }},
+          tags:  {anyOf: { {type: "null"}, {type: "array", items: {type: "string"}} }},
         },
         required: ["name"],
       })

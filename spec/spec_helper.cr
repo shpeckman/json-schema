@@ -234,3 +234,20 @@ struct NullDefaultsExample
   getter any : JSON::Any = JSON::Any.new(1_i64)
   getter optional : Int32? = 4
 end
+
+struct NilableArgumentsExample
+  include JSON::Serializable
+
+  @[JSON::Field(minimum: 1, description: "how many")]
+  getter count : Int32?
+  @[JSON::Field(min_length: 2, pattern: "^a")]
+  getter name : String?
+  @[JSON::Field(converter: Time::EpochConverter, type: "integer", format: "Int64")]
+  getter time : Time?
+  @[JSON::Field(converter: TestEnumNumber)]
+  getter number : TestEnum?
+  @[JSON::Field(description: "nested")]
+  getter nested : AllDefaultsExample?
+  @[JSON::Field(description: "either")]
+  getter mixed : String | Int32 | Nil
+end
