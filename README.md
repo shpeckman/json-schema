@@ -203,7 +203,7 @@ JSON::Schema.to_jsonl(STDOUT, Person, Array(Int32))
 
 A line that matches the schema but can't be deserialized, such as an integer too large for `Int32`, has one error with the keyword `deserialize`. `JSON::Schema.document(Person)` returns the standalone schema as `JSON::Any`.
 
-Properties that are nilable or have a default value are not required, and `JSON::Any` properties accept any value. An explicit `null` for a non-nilable property with a default value fails validation, although `from_json` accepts it and uses the default.
+Properties that are nilable or have a default value are not required, and `JSON::Any` properties accept any value. A property with a default value also accepts `null`, for which `from_json` uses the default.
 
 ### Supported keywords
 

@@ -202,3 +202,35 @@ struct DescribedNestedExample
   @[JSON::Field(description: "nested")]
   getter nested : AllDefaultsExample
 end
+
+module TestEnumNumber
+  def self.from_json(pull : JSON::PullParser) : TestEnum
+    TestEnum.from_value(pull.read_int)
+  end
+
+  def self.to_json(value : TestEnum, json : JSON::Builder)
+    json.number(value.value)
+  end
+
+  def self.to_json(value : TestEnum) : String
+    value.value.to_s
+  end
+end
+
+struct NullDefaultsExample
+  include JSON::Serializable
+
+  @[JSON::Field(minimum: 1, description: "how many")]
+  getter count : Int32 = 3
+  getter? flag : Bool = false
+  getter mixed : String | Int32 = "a"
+  getter kind : TestEnum = TestEnum::Option2
+  @[JSON::Field(converter: TestEnumNumber)]
+  getter number : TestEnum = TestEnum::Option2
+  @[JSON::Field(converter: Time::EpochConverter, type: "integer", format: "Int64")]
+  getter time : Time = Time.unix(5)
+  @[JSON::Field(description: "nested")]
+  getter nested : AllDefaultsExample = AllDefaultsExample.from_json("{}")
+  getter any : JSON::Any = JSON::Any.new(1_i64)
+  getter optional : Int32? = 4
+end
