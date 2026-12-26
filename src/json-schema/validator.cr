@@ -142,6 +142,15 @@ module JSON::Schema
       Registry.new(assert_formats).add(schema, uri).validator(uri)
     end
 
+    # Returns a validator for the schema generated from *type*, see `JSON::Schema.document`.
+    #
+    # ```
+    # JSON::Schema::Validator.new(Array(Int32)).valid?(JSON.parse("[1, 2]")) # => true
+    # ```
+    def self.new(type : T.class, assert_formats : Bool = false) : Validator forall T
+      new(JSON::Schema.document(type), assert_formats)
+    end
+
     # Returns every failure of *value*; empty when *value* is valid.
     def validate(value : JSON::Any) : Array(Error)
       errors = [] of Error

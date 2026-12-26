@@ -12,6 +12,34 @@ private def validator(schema : String) : JSON::Schema::Validator
   JSON::Schema::Validator.new(JSON.parse(schema))
 end
 
+enum JSONLColor
+  Red
+  DarkBlue
+end
+
+struct JSONLPerson
+  include JSON::Serializable
+
+  getter name : String
+  getter age : Int32?
+  getter color : JSONLColor?
+  getter born : Time?
+  getter friends : Array(JSONLPerson)?
+
+  def initialize(@name, @age = nil, @color = nil, @born = nil, @friends = nil)
+  end
+end
+
+struct JSONLRaw
+  include JSON::Serializable
+
+  @[JSON::Field(converter: String::RawConverter)]
+  getter raw : String
+
+  def initialize(@raw)
+  end
+end
+
 # Fails the spec if anything is read after the first two lines.
 private class TwoLineIO < IO
   def initialize
@@ -32,7 +60,7 @@ end
 describe "JSON Lines validation" do
   describe "#each_jsonl" do
     it "yields every line with its value and errors" do
-      lines = [] of JSON::Schema::Line
+      lines = [] of JSON::Schema::Line(JSON::Any)
       validator.each_jsonl(%({"id": 1}\n{"id": "x"}\n{"id": 3}\n)) { |line| lines << line }
 
       lines.map(&.number).should eq [1, 2, 3]
@@ -44,7 +72,7 @@ describe "JSON Lines validation" do
     end
 
     it "keeps going after a line that is not valid JSON" do
-      lines = [] of JSON::Schema::Line
+      lines = [] of JSON::Schema::Line(JSON::Any)
       validator.each_jsonl(%({"id": 1}\n{"id":\n{"id": "x"}\n{"id": 4})) { |line| lines << line }
 
       lines.map(&.valid?).should eq [true, false, false, true]
@@ -59,7 +87,7 @@ describe "JSON Lines validation" do
     end
 
     it "accepts scalar and null records" do
-      lines = [] of JSON::Schema::Line
+      lines = [] of JSON::Schema::Line(JSON::Any)
       validator(%({"type": ["integer", "null"]})).each_jsonl("1\nnull\n\"a\"\n") { |line| lines << line }
 
       lines.map(&.valid?).should eq [true, true, false]
@@ -138,6 +166,115 @@ describe "JSON Lines validation" do
 
     it "formats a valid line" do
       validator.each_jsonl(%({"id": 1})) { |line| line.to_s.should eq "line 1: valid" }
+    end
+  end
+end
+
+describe "JSON Lines from types" do
+  describe "JSON::Schema.document" do
+    it "collects nested and self referencing types under $defs" do
+      document = JSON::Schema.document(JSONLPerson)
+      document["$ref"].should eq "#/$defs/JSONLPerson"
+      document["$defs"].as_h.keys.sort!.should eq ["JSONLColor", "JSONLPerson"]
+    end
+
+    it "leaves $defs out when nothing is referenced" do
+      JSON::Schema.document(Int32 | String).as_h.keys.should eq ["anyOf"]
+    end
+  end
+
+  describe "Validator.new(type)" do
+    it "validates against the type's schema" do
+      people = JSON::Schema::Validator.new(JSONLPerson)
+      people.valid_jsonl?(%({"name": "a", "friends": [{"name": "b", "color": "dark_blue"}]})).should be_true
+      people.validate_jsonl(%({"name": "a", "friends": [{}]})).first.errors.map(&.instance_location).should eq ["/friends", "/friends/0"]
+    end
+
+    it "accepts unions and generic types" do
+      JSON::Schema::Validator.new(Int32 | String).validate_jsonl("1\n\"a\"\ntrue").map(&.number).should eq [3]
+      JSON::Schema::Validator.new(Hash(String, JSONLPerson)).valid_jsonl?(%({"x": {"name": "a"}})).should be_true
+    end
+
+    it "passes assert_formats on" do
+      source = %({"name": "a", "born": "nope"})
+      JSON::Schema::Validator.new(JSONLPerson).valid_jsonl?(source).should be_true
+      JSON::Schema::Validator.new(JSONLPerson, assert_formats: true).valid_jsonl?(source).should be_false
+    end
+  end
+
+  describe "#each_jsonl with a type" do
+    it "deserializes valid lines and reports the others" do
+      source = %({"name": "a"}\n{"name": 1}\n\n{"name":\n{"name": "b", "age": 3})
+      lines = [] of JSON::Schema::Line(JSONLPerson)
+      JSON::Schema::Validator.new(JSONLPerson).each_jsonl(source, as: JSONLPerson) { |line| lines << line }
+
+      lines.map(&.number).should eq [1, 2, 4, 5]
+      lines.map(&.value.try(&.name)).should eq ["a", nil, nil, "b"]
+      lines.map(&.errors.map(&.keyword)).should eq [[] of String, ["type"], ["parse"], [] of String]
+    end
+
+    it "reports values that match the schema but do not deserialize" do
+      source = %({"name": "a", "age": 99999999999}\n{"name": "b", "born": "nope"}\n{"name": "c"})
+      lines = [] of JSON::Schema::Line(JSONLPerson)
+      JSON::Schema::Validator.new(JSONLPerson).each_jsonl(IO::Memory.new(source), as: JSONLPerson) { |line| lines << line }
+
+      lines.map(&.errors.map(&.keyword)).should eq [["deserialize"], ["deserialize"], [] of String]
+      lines[0].to_s.should eq "line 1: /: Can't deserialize as JSONLPerson: Couldn't parse (Int32 | Nil) from 99999999999, parsing JSONLPerson#age"
+      lines[2].value.try(&.name).should eq "c"
+    end
+
+    it "reads union records" do
+      values = [] of Int32 | String | Nil
+      JSON::Schema::Validator.new(Int32 | String).each_jsonl("1\n\"a\"", as: Int32 | String) { |line| values << line.value }
+      values.should eq [1, "a"]
+    end
+  end
+
+  describe "JSON::Schema.to_jsonl" do
+    it "writes one standalone schema per type" do
+      io = IO::Memory.new
+      JSON::Schema.to_jsonl(io, JSONLPerson, Array(Int32), Int32 | String)
+      lines = io.to_s.lines
+      lines.map { |line| JSON.parse(line) }.should eq [
+        JSON::Schema.document(JSONLPerson), JSON::Schema.document(Array(Int32)), JSON::Schema.document(Int32 | String),
+      ]
+      io.to_s.should end_with "}\n"
+    end
+  end
+
+  describe "JSON::Schema.write_jsonl" do
+    it "writes records that read back" do
+      people = [JSONLPerson.new("a\nb", 1, JSONLColor::DarkBlue, Time.utc(2020, 1, 2)), JSONLPerson.new("c", friends: [JSONLPerson.new("d")])]
+      validator = JSON::Schema::Validator.new(JSONLPerson, assert_formats: true)
+      io = IO::Memory.new
+      JSON::Schema.write_jsonl(io, people, validator)
+      io.to_s.lines.size.should eq 2
+
+      read = [] of JSONLPerson?
+      validator.each_jsonl(io.rewind, as: JSONLPerson) { |line| read << line.value }
+      read.should eq people
+    end
+
+    it "keeps raw multi-line JSON on one line" do
+      io = IO::Memory.new
+      JSON::Schema.write_jsonl(io, [JSONLRaw.new("[1,\r\n2]")])
+      io.to_s.should eq %({"raw":[1,  2]}\n)
+    end
+
+    it "raises before writing a record that does not match" do
+      io = IO::Memory.new
+      error = expect_raises(JSON::Schema::InvalidLineError, "line 2: /: ") do
+        JSON::Schema.write_jsonl(io, [1, "a", 3], JSON::Schema::Validator.new(Int32))
+      end
+      error.line.number.should eq 2
+      error.line.value.should eq "a"
+      io.to_s.should eq "1\n"
+    end
+
+    it "writes unchecked without a validator" do
+      io = IO::Memory.new
+      JSON::Schema.write_jsonl(io, {1, "a", nil}.each)
+      io.to_s.should eq %(1\n"a"\nnull\n)
     end
   end
 end
