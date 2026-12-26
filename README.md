@@ -96,6 +96,8 @@ end
 
 On a property with several types, each argument applies to the types it concerns: `minimum` to the numbers, `pattern` and `min_length` to the strings. A numeric `format` (`int64`, `double`, …) goes to the numbers, any other to the strings. A `type` replaces all the types of the union.
 
+On a string, number, boolean, `Time` or `UUID` property, `type` replaces the type and the format that comes with it, and the other arguments are kept.
+
 ```crystal
 struct Product
   include JSON::Serializable

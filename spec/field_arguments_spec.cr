@@ -13,11 +13,14 @@ private def any_of(*schemas : String) : Set(JSON::Any)
   schemas.map { |schema| JSON.parse(schema) }.to_set
 end
 
+private def null : String
+  %({"type": "null"})
+end
+
 describe JSON::Schema do
   describe "field arguments of nilable properties" do
     it "apply to the type, the description to the property" do
       schema = properties(NilableArgumentsExample.json_schema)
-      null = %({"type": "null"})
       members(schema["count"]).should eq any_of(%({"type": "integer", "format": "Int32", "minimum": 1}), null)
       schema["count"]["description"].should eq "how many"
       members(schema["name"]).should eq any_of(%({"type": "string", "pattern": "^a", "minLength": 2}), null)
@@ -68,8 +71,6 @@ describe JSON::Schema do
   end
 
   describe "field arguments of properties with several types" do
-    null = %({"type": "null"})
-
     it "apply to the types they constrain" do
       schema = properties(UnionArgumentsExample.json_schema)
       members(schema["id"]).should eq any_of(%({"type": "string", "pattern": "^a", "minLength": 2}), %({"type": "integer", "format": "Int32", "minimum": 1}))
@@ -119,6 +120,34 @@ describe JSON::Schema do
       [%("a"), %("bb"), %(0), %(null), %(true)].each { |id| validator.valid?(JSON.parse(%({"id": #{id}, "typed": 1}))).should be_false }
       [%("ab"), %(0), %(null)].each { |typed| validator.valid?(JSON.parse(%({"id": 1, "typed": #{typed}}))).should be_false }
       validator.valid?(JSON.parse(%({"id": 1, "typed": 1, "optional": null, "fallback": null, "typed_optional": null, "anything": null}))).should be_true
+    end
+  end
+end
+
+describe "a type argument on a property with one type" do
+  it "keeps the constraints and drops the format of the replaced type" do
+    schema = properties(TypeOverrideExample.json_schema)
+    schema["time"].should eq JSON.parse(%({"type": "integer", "minimum": 0}))
+    schema["number"].should eq JSON.parse(%({"type": "string", "pattern": "^[0-9]+$", "maxLength": 3, "description": "digits"}))
+    members(schema["optional"]).should eq any_of(%({"type": "integer", "exclusiveMinimum": 0}), null)
+  end
+
+  it "keeps the format when the type stays the same" do
+    members(properties(TypeOverrideExample.json_schema)["count"]).should eq any_of(%({"type": "integer", "format": "Int32", "minimum": 1}), null)
+  end
+
+  it "applies in OpenAPI schemas" do
+    schema = properties(TypeOverrideExample.json_schema(openapi: true))
+    schema["time"].should eq JSON.parse(%({"type": "integer", "minimum": 0}))
+    schema["optional"].should eq JSON.parse(%({"type": "integer", "minimum": 0, "exclusiveMinimum": true, "nullable": true}))
+    schema["count"].should eq JSON.parse(%({"type": "integer", "format": "Int32", "minimum": 1, "nullable": true}))
+  end
+
+  it "decides what validates" do
+    validator = JSON::Schema::Validator.new(TypeOverrideExample)
+    validator.valid?(JSON.parse(%({"time": 0, "number": "12", "optional": 1, "count": null}))).should be_true
+    [%("time": -1, "number": "12"), %("time": "2026-01-01T00:00:00Z", "number": "12"), %("time": 0, "number": 12), %("time": 0, "number": "a"), %("time": 0, "number": "1234"), %("time": 0, "number": "1", "optional": 0)].each do |fields|
+      validator.valid?(JSON.parse("{#{fields}}")).should be_false
     end
   end
 end

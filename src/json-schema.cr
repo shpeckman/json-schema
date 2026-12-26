@@ -105,12 +105,35 @@ module JSON
         {% members = klass.union? ? klass.union_types.reject { |type| type <= ::Nil } : [klass] %}
         {% accepts_any = members.any? { |type| type <= ::JSON::Any } %}
 
-        {% if accepts_any || (type_override && members.size > 1) %}
+        # the type and format of the types that are described by keywords alone
+        {% scalar_type = nil %}
+        {% scalar_format = nil %}
+        {% if klass.union? %}
+        {% elsif klass <= ::String || klass <= ::Symbol %}
+          {% scalar_type = "string" %}
+        {% elsif klass <= ::Bool %}
+          {% scalar_type = "boolean" %}
+        {% elsif klass <= ::Int || klass <= ::Float %}
+          {% scalar_type = klass <= ::Int ? "integer" : "number" %}
+          {% scalar_format = klass.stringify %}
+        {% elsif klass <= ::Time %}
+          {% scalar_type = "string" %}
+          {% scalar_format = "date-time" %}
+        {% elsif klass <= ::UUID %}
+          {% scalar_type = "string" %}
+          {% scalar_format = "uuid" %}
+        {% end %}
+
+        {% if accepts_any || (type_override && (members.size > 1 || (scalar_type && !nullable))) %}
           # only the arguments say what validates: `JSON::Any` accepts everything, null included,
-          # and a `type` replaces those of the union
+          # and a `type` replaces that of the property, along with the format that comes with it
           {% keywords = {} of Nil => Nil %}
           {% if type_override %}{% keywords[:type] = type_override %}{% end %}
-          {% if format_hint %}{% keywords[:format] = format_hint %}{% end %}
+          {% if format_hint %}
+            {% keywords[:format] = format_hint %}
+          {% elsif scalar_format && type_override == scalar_type %}
+            {% keywords[:format] = scalar_format %}
+          {% end %}
           {% for keyword, value in string_keywords %}{% keywords[keyword] = value %}{% end %}
           {% for keyword, value in number_keywords %}{% keywords[keyword] = value %}{% end %}
           {% add_null = type_override && (nullable || nillable) %}
@@ -211,17 +234,17 @@ module JSON
         {% elsif klass < Enum %}
           {type: "string",  enum: {{klass.constants.map(&.stringify.underscore)}}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= String || klass <= Symbol %}
-          { type: {{type_override || "string"}}{% if format_hint %}, format: {{format_hint}}{% end %}{% for keyword, value in string_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{scalar_type}}{% if format_hint %}, format: {{format_hint}}{% end %}{% for keyword, value in string_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Bool %}
-          { type: {{type_override || "boolean"}}{% if format_hint %}, format: {{format_hint}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{scalar_type}}{% if format_hint %}, format: {{format_hint}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Int || klass <= Float %}
-          { type: {{type_override || (klass <= Int ? "integer" : "number")}}, format: {{format_hint || klass.stringify}}{% for keyword, value in number_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{scalar_type}}, format: {{format_hint || scalar_format}}{% for keyword, value in number_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Nil %}
           { type: {{type_override || "null"}}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Time %}
-          { type: {{type_override || "string"}}, format: {{format_hint || "date-time"}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{scalar_type}}, format: {{format_hint || scalar_format}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= UUID %}
-          { type: {{type_override || "string"}}, format: {{format_hint || "uuid"}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{scalar_type}}, format: {{format_hint || scalar_format}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Hash %}
           {% if klass.type_vars.size == 2 %}
             { type: "object"{% if description %}, description: {{description}}{% end %}, additionalProperties: ::JSON::Schema.introspect({{klass.type_vars[1]}}, nil, {{openapi}}, {{refs}}) }

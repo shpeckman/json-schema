@@ -278,3 +278,19 @@ struct UnionArgumentsExample
   @[JSON::Field(min_length: 2)]
   getter reference : AllDefaultsExample | String | Nil
 end
+
+struct TypeOverrideExample
+  include JSON::Serializable
+
+  @[JSON::Field(converter: Time::EpochConverter, type: "integer", minimum: 0)]
+  getter time : Time
+
+  @[JSON::Field(type: "string", pattern: "^[0-9]+$", max_length: 3, description: "digits")]
+  getter number : Int32
+
+  @[JSON::Field(converter: Time::EpochConverter, type: "integer", exclusive_minimum: 0)]
+  getter optional : Time?
+
+  @[JSON::Field(type: "integer", minimum: 1)]
+  getter count : Int32 = 5
+end
