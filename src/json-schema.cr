@@ -16,14 +16,15 @@ module JSON
         {% for ivar in @type.instance_vars %}
           {% ann = ivar.annotation(::JSON::Field) %}
           {% unless ann && (ann[:ignore] || ann[:ignore_deserialize]) %}
-            {% properties[((ann && ann[:key]) || ivar).id] = {ivar.type.resolve, (ann && ann[:converter]), (ann && ann.named_args)} %}
+            {% properties[((ann && ann[:key]) || ivar).id] = {ivar.type.resolve, (ann && ann[:converter]), (ann && ann.named_args), ivar.has_default_value?} %}
           {% end %}
         {% end %}
 
+        # properties with a default value may be missing, as in `from_json`.
         # OpenAPI requires at least one entry, so `required` is left out when it's empty
         {% required = [] of String %}
         {% for key, details in properties %}
-          {% unless details[0].nilable? %}
+          {% unless details[0].nilable? || details[3] %}
             {% required << key.stringify %}
           {% end %}
         {% end %}
@@ -85,6 +86,9 @@ module JSON
             %klass = {{klass.ancestors[0]}}
             %klass.responds_to?(:json_schema) ? %klass.json_schema({{openapi}}) : { type: "array"{% if description %}, description: {{description}}{% end %} }
           {% end %}
+        {% elsif klass <= ::JSON::Any || (klass.union? && klass.union_types.any? { |type| type <= ::JSON::Any }) %}
+          # anything will validate, null included, so other union members add nothing
+          {% if description %}{ description: {{description}} }{% else %}::NamedTuple.new{% end %}
         {% elsif klass.union? && !openapi.nil? && nillable && klass.union_types.size == 2 %}
           {% for type in klass.union_types %}
             {% if type.stringify != "Nil" %}
@@ -182,7 +186,7 @@ module JSON
         {% elsif klass.ancestors.includes? JSON::Serializable %}
           %sch = {{klass}}.json_schema({{openapi}})
           {% if description %}
-            { type: %sch[:type], description: {{description}}, properties: %sch[:properties], required: %sch[:required] }
+            %sch.merge({description: {{description}}})
           {% else %}
             %sch
           {% end %}
@@ -191,7 +195,7 @@ module JSON
           if %klass.responds_to?(:json_schema)
             %klass.json_schema({{openapi}})
           else
-            # anything will validate (JSON::Any)
+            # nothing is known about the type
             { type: "object"{% if description %}, description: {{description}}{% end %} }
           end
         {% end %}

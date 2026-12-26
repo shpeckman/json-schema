@@ -168,3 +168,37 @@ struct Bounded
   @[JSON::Field(exclusive_minimum: 0, exclusive_maximum: 10)]
   getter value : Int32
 end
+
+struct DefaultsExample
+  include JSON::Serializable
+
+  getter name : String
+  getter count : Int32 = 3
+  getter tags : Array(String) = [] of String
+end
+
+struct AllDefaultsExample
+  include JSON::Serializable
+
+  getter count : Int32 = 3
+end
+
+struct AnyExample
+  include JSON::Serializable
+
+  getter any : JSON::Any
+  getter maybe : JSON::Any?
+  getter mixed : JSON::Any | Array(JSON::Any)
+  getter list : Array(JSON::Any)
+  getter map : Hash(String, JSON::Any)
+
+  @[JSON::Field(description: "free form")]
+  getter described : JSON::Any?
+end
+
+struct DescribedNestedExample
+  include JSON::Serializable
+
+  @[JSON::Field(description: "nested")]
+  getter nested : AllDefaultsExample
+end
