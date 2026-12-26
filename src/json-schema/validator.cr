@@ -80,6 +80,10 @@ module JSON::Schema
     # Raises `InvalidSchemaError` when the schema, or any schema it references, is missing or malformed.
     def validator(uri : String) : Validator
       Validator.new(resolve(uri))
+    rescue ex
+      # Drops the half-built nodes, which would otherwise be returned by the next call.
+      @nodes.clear
+      raise ex
     end
 
     protected def resolve(uri : String) : Node
