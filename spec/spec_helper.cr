@@ -168,3 +168,86 @@ struct Bounded
   @[JSON::Field(exclusive_minimum: 0, exclusive_maximum: 10)]
   getter value : Int32
 end
+
+struct DefaultsExample
+  include JSON::Serializable
+
+  getter name : String
+  getter count : Int32 = 3
+  getter tags : Array(String) = [] of String
+end
+
+struct AllDefaultsExample
+  include JSON::Serializable
+
+  getter count : Int32 = 3
+end
+
+struct AnyExample
+  include JSON::Serializable
+
+  getter any : JSON::Any
+  getter maybe : JSON::Any?
+  getter mixed : JSON::Any | Array(JSON::Any)
+  getter list : Array(JSON::Any)
+  getter map : Hash(String, JSON::Any)
+
+  @[JSON::Field(description: "free form")]
+  getter described : JSON::Any?
+end
+
+struct DescribedNestedExample
+  include JSON::Serializable
+
+  @[JSON::Field(description: "nested")]
+  getter nested : AllDefaultsExample
+end
+
+module TestEnumNumber
+  def self.from_json(pull : JSON::PullParser) : TestEnum
+    TestEnum.from_value(pull.read_int)
+  end
+
+  def self.to_json(value : TestEnum, json : JSON::Builder)
+    json.number(value.value)
+  end
+
+  def self.to_json(value : TestEnum) : String
+    value.value.to_s
+  end
+end
+
+struct NullDefaultsExample
+  include JSON::Serializable
+
+  @[JSON::Field(minimum: 1, description: "how many")]
+  getter count : Int32 = 3
+  getter? flag : Bool = false
+  getter mixed : String | Int32 = "a"
+  getter kind : TestEnum = TestEnum::Option2
+  @[JSON::Field(converter: TestEnumNumber)]
+  getter number : TestEnum = TestEnum::Option2
+  @[JSON::Field(converter: Time::EpochConverter, type: "integer", format: "Int64")]
+  getter time : Time = Time.unix(5)
+  @[JSON::Field(description: "nested")]
+  getter nested : AllDefaultsExample = AllDefaultsExample.from_json("{}")
+  getter any : JSON::Any = JSON::Any.new(1_i64)
+  getter optional : Int32? = 4
+end
+
+struct NilableArgumentsExample
+  include JSON::Serializable
+
+  @[JSON::Field(minimum: 1, description: "how many")]
+  getter count : Int32?
+  @[JSON::Field(min_length: 2, pattern: "^a")]
+  getter name : String?
+  @[JSON::Field(converter: Time::EpochConverter, type: "integer", format: "Int64")]
+  getter time : Time?
+  @[JSON::Field(converter: TestEnumNumber)]
+  getter number : TestEnum?
+  @[JSON::Field(description: "nested")]
+  getter nested : AllDefaultsExample?
+  @[JSON::Field(description: "either")]
+  getter mixed : String | Int32 | Nil
+end
