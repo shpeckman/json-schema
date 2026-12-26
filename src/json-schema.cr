@@ -74,6 +74,25 @@ module JSON
       {% pattern = (args && args[:pattern]) %}
       {% description = (args && args[:description]) %}
 
+      # the arguments that only constrain strings, and those that only constrain numbers
+      {% string_keywords = {} of Nil => Nil %}
+      {% for pair in { {:pattern, :pattern}, {:min_length, :minLength}, {:max_length, :maxLength} } %}
+        {% if args && args[pair[0]] %}{% string_keywords[pair[1]] = args[pair[0]] %}{% end %}
+      {% end %}
+      {% number_keywords = {} of Nil => Nil %}
+      {% for pair in { {:multiple_of, :multipleOf}, {:minimum, :minimum}, {:exclusive_minimum, :exclusiveMinimum}, {:maximum, :maximum}, {:exclusive_maximum, :exclusiveMaximum} } %}
+        {% if args && args[pair[0]] %}{% number_keywords[pair[1]] = args[pair[0]] %}{% end %}
+      {% end %}
+      # OpenAPI 3.0 exclusive bounds are booleans that apply to minimum / maximum
+      {% if !openapi.nil? %}
+        {% for pair in { {:minimum, :exclusiveMinimum}, {:maximum, :exclusiveMaximum} } %}
+          {% if number_keywords[pair[1]] %}
+            {% number_keywords[pair[0]] = number_keywords[pair[1]] %}
+            {% number_keywords[pair[1]] = true %}
+          {% end %}
+        {% end %}
+      {% end %}
+
       {% arg_name = klass.stringify %}
       {% if !arg_name.starts_with?("Union") && arg_name.includes?("|") %}
         ::JSON::Schema.introspect(Union({{klass}}), {{args}}, {{openapi}}, {{refs}}, {{nullable}})
@@ -83,11 +102,69 @@ module JSON
         {% nillable = klass.nilable? %}
         {% referenced = refs && (klass < Enum || klass.ancestors.includes?(JSON::Serializable)) %}
 
-        {% accepts_any = klass <= ::JSON::Any || (klass.union? && klass.union_types.any? { |type| type <= ::JSON::Any }) %}
+        {% members = klass.union? ? klass.union_types.reject { |type| type <= ::Nil } : [klass] %}
+        {% accepts_any = members.any? { |type| type <= ::JSON::Any } %}
 
-        {% if accepts_any %}
-          # anything will validate, null included, so other union members add nothing
-          {% if description %}{ description: {{description}} }{% else %}::NamedTuple.new{% end %}
+        # the type and format a property with one type has by itself, null aside.
+        # A structured type has more to its schema than keywords: items, properties, enum values
+        {% own_type = nil %}
+        {% own_format = nil %}
+        {% structured = false %}
+        {% single = members.size == 1 ? members[0] : ::Nil %}
+        {% if single <= ::Nil %}
+        {% elsif single <= ::String || single <= ::Symbol %}
+          {% own_type = "string" %}
+        {% elsif single <= ::Bool %}
+          {% own_type = "boolean" %}
+        {% elsif single <= ::Int || single <= ::Float %}
+          {% own_type = single <= ::Int ? "integer" : "number" %}
+          {% own_format = single.stringify %}
+        {% elsif single <= ::Time %}
+          {% own_type = "string" %}
+          {% own_format = "date-time" %}
+        {% elsif single <= ::UUID %}
+          {% own_type = "string" %}
+          {% own_format = "uuid" %}
+        {% else %}
+          {% structured = true %}
+          {% if single <= ::Array || single <= ::Set || single <= ::Tuple %}
+            {% own_type = "array" %}
+          {% elsif single < ::Enum %}
+            {% own_type = "string" %}
+          {% else %}
+            {% own_type = "object" %}
+          {% end %}
+        {% end %}
+        # a structured type keeps its schema when the `type` only repeats what it is
+        {% replaced = type_override && (members.size > 1 || (own_type && !(structured && type_override == own_type))) %}
+
+        {% if accepts_any || replaced %}
+          # only the arguments say what validates: `JSON::Any` accepts everything, null included,
+          # and a `type` replaces the schema of the property, along with the format that comes with it
+          {% keywords = {} of Nil => Nil %}
+          {% if type_override %}{% keywords[:type] = type_override %}{% end %}
+          {% if format_hint %}
+            {% keywords[:format] = format_hint %}
+          {% elsif own_format && type_override == own_type %}
+            {% keywords[:format] = own_format %}
+          {% end %}
+          {% for keyword, value in string_keywords %}{% keywords[keyword] = value %}{% end %}
+          {% for keyword, value in number_keywords %}{% keywords[keyword] = value %}{% end %}
+          {% add_null = type_override && (nullable || nillable) %}
+          {% if add_null && openapi.nil? %}
+            { anyOf: {
+              { {% for keyword, value in keywords %}{{keyword.id}}: {{value}}, {% end %} },
+              { type: "null" },
+            }{% if description %}, description: {{description}}{% end %} }
+          {% else %}
+            {% if add_null %}{% keywords[:nullable] = true %}{% end %}
+            {% if description %}{% keywords[:description] = description %}{% end %}
+            {% if keywords.empty? %}
+              ::NamedTuple.new
+            {% else %}
+              { {% for keyword, value in keywords %}{{keyword.id}}: {{value}}, {% end %} }
+            {% end %}
+          {% end %}
         {% elsif nullable && !nillable %}
           ::JSON::Schema.introspect(Union({{klass}}, Nil), {{args}}, {{openapi}}, {{refs}})
         {% elsif klass <= Array || klass <= Set %}
@@ -110,17 +187,30 @@ module JSON
             {% end %}
           {% end %}
         {% elsif klass.union? %}
-          # with null as the only other member, the arguments can only be meant for the type.
-          # The description applies to the property as a whole
-          {% member_args = nillable && klass.union_types.size == 2 ? args : nil %}
-          {% if member_args && description %}{% member_args[:description] = nil %}{% end %}
+          # the description applies to the property as a whole, the other arguments
+          # to the members they concern, which `introspect` works out for each of them
+          {% if description %}{% args[:description] = nil %}{% end %}
+          # except for the format, which is only meant for one kind of member
+          {% formatted = members %}
+          {% if format_hint && members.size > 1 %}
+            {% if format_hint.stringify =~ /^"(u?int\d*|float\d*|double|decimal)"$/i %}
+              {% formatted = members.select { |type| type <= ::Int || type <= ::Float } %}
+            {% else %}
+              {% formatted = members.select { |type| type <= ::String || type <= ::Symbol } %}
+              {% if formatted.empty? %}
+                {% formatted = members.select { |type| type <= ::Time || type <= ::UUID } %}
+              {% end %}
+            {% end %}
+            {% if formatted.empty? %}{% formatted = members %}{% end %}
+          {% end %}
           # OpenAPI 3.0 only applies nullable alongside a type, so each member is made nullable
           { anyOf: {
             {% for type in klass.union_types %}
+              {% if format_hint %}{% args[:format] = formatted.includes?(type) ? format_hint : nil %}{% end %}
               {% if openapi.nil? %}
-                ::JSON::Schema.introspect({{type}}, {{type <= ::Nil ? nil : member_args}}, {{openapi}}, {{refs}}),
+                ::JSON::Schema.introspect({{type}}, {{type <= ::Nil ? nil : args}}, {{openapi}}, {{refs}}),
               {% elsif type.stringify != "Nil" %}
-                ::JSON::Schema.introspect({{ nillable ? "Union(#{type}, Nil)".id : type }}, nil, {{openapi}}, {{refs}}),
+                ::JSON::Schema.introspect({{ nillable ? "Union(#{type}, Nil)".id : type }}, {{args}}, {{openapi}}, {{refs}}),
               {% end %}
             {% end %}
           }{% if description %}, description: {{description}}{% end %} }
@@ -158,37 +248,17 @@ module JSON
         {% elsif klass < Enum %}
           {type: "string",  enum: {{klass.constants.map(&.stringify.underscore)}}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= String || klass <= Symbol %}
-          {% min_length = (args && args[:min_length]) %}
-          {% max_length = (args && args[:max_length]) %}
-          { type: {{type_override || "string"}}{% if format_hint %}, format: {{format_hint}}{% end %}{% if pattern %}, pattern: {{pattern}}{% end %}{% if min_length %}, minLength: {{min_length}}{% end %}{% if max_length %}, maxLength: {{max_length}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}{% if format_hint %}, format: {{format_hint}}{% end %}{% for keyword, value in string_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Bool %}
-          { type: {{type_override || "boolean"}}{% if format_hint %}, format: {{format_hint}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}{% if format_hint %}, format: {{format_hint}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Int || klass <= Float %}
-          {% multiple_of = (args && args[:multiple_of]) %}
-          {% minimum = (args && args[:minimum]) %}
-          {% exclusive_minimum = (args && args[:exclusive_minimum]) %}
-          {% maximum = (args && args[:maximum]) %}
-          {% exclusive_maximum = (args && args[:exclusive_maximum]) %}
-          # OpenAPI 3.0 exclusive bounds are booleans that apply to minimum / maximum
-          {% if !openapi.nil? && exclusive_minimum %}
-            {% minimum = exclusive_minimum %}
-            {% exclusive_minimum = true %}
-          {% end %}
-          {% if !openapi.nil? && exclusive_maximum %}
-            {% maximum = exclusive_maximum %}
-            {% exclusive_maximum = true %}
-          {% end %}
-          {% if klass <= Int %}
-            { type: {{type_override || "integer"}}, format: {{format_hint || klass.stringify}}{% if multiple_of %}, multipleOf: {{multiple_of}}{% end %}{% if minimum %}, minimum: {{minimum}}{% end %}{% if exclusive_minimum %}, exclusiveMinimum: {{exclusive_minimum}}{% end %}{% if maximum %}, maximum: {{maximum}}{% end %}{% if exclusive_maximum %}, exclusiveMaximum: {{exclusive_maximum}}{% end %}{% if description %}, description: {{description}}{% end %} }
-          {% elsif klass <= Float %}
-            { type: {{type_override || "number"}}, format: {{format_hint || klass.stringify}}{% if multiple_of %}, multipleOf: {{multiple_of}}{% end %}{% if minimum %}, minimum: {{minimum}}{% end %}{% if exclusive_minimum %}, exclusiveMinimum: {{exclusive_minimum}}{% end %}{% if maximum %}, maximum: {{maximum}}{% end %}{% if exclusive_maximum %}, exclusiveMaximum: {{exclusive_maximum}}{% end %}{% if description %}, description: {{description}}{% end %} }
-          {% end %}
+          { type: {{own_type}}, format: {{format_hint || own_format}}{% for keyword, value in number_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Nil %}
           { type: {{type_override || "null"}}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Time %}
-          { type: {{type_override || "string"}}, format: {{format_hint || "date-time"}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}, format: {{format_hint || own_format}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= UUID %}
-          { type: {{type_override || "string"}}, format: {{format_hint || "uuid"}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}, format: {{format_hint || own_format}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Hash %}
           {% if klass.type_vars.size == 2 %}
             { type: "object"{% if description %}, description: {{description}}{% end %}, additionalProperties: ::JSON::Schema.introspect({{klass.type_vars[1]}}, nil, {{openapi}}, {{refs}}) }

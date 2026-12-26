@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.3.2] - 2026-12-26
+
+### Fixed
+
+- apply field arguments to unions and overridden types
+
 ## [2.3.1] - 2026-12-26
 
 ### Fixed

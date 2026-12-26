@@ -94,6 +94,22 @@ end
 
 ```
 
+On a property with several types, each argument applies to the types it concerns: `minimum` to the numbers, `pattern` and `min_length` to the strings. A numeric `format` (`int64`, `double`, …) goes to the numbers, any other to the strings. A `type` replaces all the types of the union.
+
+```crystal
+struct Product
+  include JSON::Serializable
+
+  @[JSON::Field(min_length: 2, minimum: 1)]
+  getter id : String | Int32
+end
+
+Product.json_schema
+# {type: "object", properties: {id: {anyOf: [{type: "integer", format: "Int32", minimum: 1}, {type: "string", minLength: 2}]}}, required: ["id"]}
+```
+
+On a property with one type, `type` replaces the schema of that type, for a converter that writes something else: `type: "string"` on an `Array(String)` gives `{type: "string"}`. The other arguments are kept. A `type` that repeats what the property already is, like `"array"` on an array, changes nothing.
+
 for anything too confusing it falls back to a generic `{ type: "object" }` however this should only happen in some cases where you've inherited generic objects. e.g. `class Me < Hash(String, Int32)` (although this case is handled correctly)
 
 ### Referencing nested types

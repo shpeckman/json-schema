@@ -251,3 +251,110 @@ struct NilableArgumentsExample
   @[JSON::Field(description: "either")]
   getter mixed : String | Int32 | Nil
 end
+
+struct UnionArgumentsExample
+  include JSON::Serializable
+
+  @[JSON::Field(min_length: 2, pattern: "^a", minimum: 1, description: "name or number")]
+  getter id : String | Int32
+  @[JSON::Field(min_length: 2, minimum: 1)]
+  getter optional : String | Int32 | Nil
+  @[JSON::Field(minimum: 1)]
+  getter fallback : String | Int32 = 5
+  @[JSON::Field(exclusive_minimum: 0, maximum: 9)]
+  getter bounded : Int32 | Float64 | Nil
+  @[JSON::Field(format: "email")]
+  getter contact : String | Int32 | Nil
+  @[JSON::Field(format: "int64")]
+  getter size : String | Int32 | Nil
+  @[JSON::Field(format: "date")]
+  getter day : Time | Bool | Nil
+  @[JSON::Field(type: "integer", minimum: 1, description: "seconds")]
+  getter typed : String | Int32
+  @[JSON::Field(type: "integer", minimum: 1, description: "seconds")]
+  getter typed_optional : String | Int32 | Nil
+  @[JSON::Field(minimum: 1, description: "free form")]
+  getter anything : JSON::Any | String | Nil
+  @[JSON::Field(min_length: 2)]
+  getter reference : AllDefaultsExample | String | Nil
+end
+
+struct TypeOverrideExample
+  include JSON::Serializable
+
+  @[JSON::Field(converter: Time::EpochConverter, type: "integer", minimum: 0)]
+  getter time : Time
+
+  @[JSON::Field(type: "string", pattern: "^[0-9]+$", max_length: 3, description: "digits")]
+  getter number : Int32
+
+  @[JSON::Field(converter: Time::EpochConverter, type: "integer", exclusive_minimum: 0)]
+  getter optional : Time?
+
+  @[JSON::Field(type: "integer", minimum: 1)]
+  getter count : Int32 = 5
+end
+
+module CommaSeparated
+  def self.from_json(pull : JSON::PullParser) : Array(String)
+    pull.read_string.split(',')
+  end
+
+  def self.to_json(value : Array(String), json : JSON::Builder) : Nil
+    json.string(value.join(','))
+  end
+end
+
+struct OverriddenNested
+  include JSON::Serializable
+
+  getter id : Int32
+end
+
+struct StructureOverrideExample
+  include JSON::Serializable
+
+  @[JSON::Field(converter: CommaSeparated, type: "string", pattern: "^[a-z,]+$", description: "comma separated")]
+  getter tags : Array(String)
+
+  @[JSON::Field(converter: CommaSeparated, type: "string", min_length: 1)]
+  getter optional : Array(String)?
+end
+
+struct StructureReplacedExample
+  include JSON::Serializable
+
+  @[JSON::Field(type: "string")]
+  getter set : Set(Int32)
+
+  @[JSON::Field(type: "string")]
+  getter tuple : Tuple(Int32, String)
+
+  @[JSON::Field(type: "string")]
+  getter hash : Hash(String, Int32)
+
+  @[JSON::Field(type: "string")]
+  getter named : NamedTuple(id: Int32)
+
+  @[JSON::Field(type: "string", format: "uri")]
+  getter nested : OverriddenNested
+
+  @[JSON::Field(type: "integer", description: "id")]
+  getter optional : OverriddenNested?
+
+  @[JSON::Field(type: "integer", minimum: 0)]
+  getter level : TestEnum
+end
+
+struct StructureKeptExample
+  include JSON::Serializable
+
+  @[JSON::Field(type: "array")]
+  getter list : Array(Int32)
+
+  @[JSON::Field(type: "string")]
+  getter level : TestEnum
+
+  @[JSON::Field(type: "object")]
+  getter nested : OverriddenNested
+end
