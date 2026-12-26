@@ -151,3 +151,57 @@ describe "a type argument on a property with one type" do
     end
   end
 end
+
+describe "a type argument on a property with a structured type" do
+  it "replaces the schema and keeps the constraints" do
+    schema = properties(StructureOverrideExample.json_schema)
+    schema["tags"].should eq JSON.parse(%({"type": "string", "pattern": "^[a-z,]+$", "description": "comma separated"}))
+    members(schema["optional"]).should eq any_of(%({"type": "string", "minLength": 1}), null)
+  end
+
+  it "replaces sets, tuples, hashes, enums and nested types" do
+    schema = properties(StructureReplacedExample.json_schema)
+    {"set", "tuple", "hash", "named"}.each do |key|
+      schema[key].should eq JSON.parse(%({"type": "string"}))
+    end
+    schema["nested"].should eq JSON.parse(%({"type": "string", "format": "uri"}))
+    members(schema["optional"]).should eq any_of(%({"type": "integer"}), null)
+    schema["optional"]["description"].should eq "id"
+    schema["level"].should eq JSON.parse(%({"type": "integer", "minimum": 0}))
+  end
+
+  it "replaces references, leaving the type undefined" do
+    {nil, true}.each do |openapi|
+      refs = JSON::Schema::Definitions.new
+      schema = properties(StructureReplacedExample.json_schema(openapi, refs))
+      schema["nested"].should eq JSON.parse(%({"type": "string", "format": "uri"}))
+      refs.resolve.should be_empty
+    end
+  end
+
+  it "applies in OpenAPI schemas" do
+    schema = properties(StructureOverrideExample.json_schema(openapi: true))
+    schema["optional"].should eq JSON.parse(%({"type": "string", "minLength": 1, "nullable": true}))
+    properties(StructureReplacedExample.json_schema(openapi: true))["optional"].should eq JSON.parse(%({"type": "integer", "nullable": true, "description": "id"}))
+  end
+
+  it "keeps the schema when the type stays the same" do
+    schema = properties(StructureKeptExample.json_schema)
+    schema["list"].should eq JSON.parse(Array(Int32).json_schema.to_json)
+    schema["level"].should eq JSON.parse(TestEnum.json_schema.to_json)
+    schema["nested"].should eq JSON.parse(OverriddenNested.json_schema.to_json)
+
+    refs = JSON::Schema::Definitions.new
+    properties(StructureKeptExample.json_schema(refs: refs))["nested"].should eq JSON.parse(%({"$ref": "#/$defs/OverriddenNested"}))
+  end
+
+  it "validates what the converter reads and writes" do
+    validator = JSON::Schema::Validator.new(StructureOverrideExample)
+    json = %({"tags":"a,b","optional":"c"})
+    validator.valid?(JSON.parse(json)).should be_true
+    record = StructureOverrideExample.from_json(json)
+    record.tags.should eq ["a", "b"]
+    JSON.parse(record.to_json)["tags"].should eq "a,b"
+    validator.valid?(JSON.parse(%({"tags":["a","b"]}))).should be_false
+  end
+end

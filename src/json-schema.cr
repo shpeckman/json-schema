@@ -105,34 +105,48 @@ module JSON
         {% members = klass.union? ? klass.union_types.reject { |type| type <= ::Nil } : [klass] %}
         {% accepts_any = members.any? { |type| type <= ::JSON::Any } %}
 
-        # the type and format of the types that are described by keywords alone
-        {% scalar_type = nil %}
-        {% scalar_format = nil %}
-        {% if klass.union? %}
-        {% elsif klass <= ::String || klass <= ::Symbol %}
-          {% scalar_type = "string" %}
-        {% elsif klass <= ::Bool %}
-          {% scalar_type = "boolean" %}
-        {% elsif klass <= ::Int || klass <= ::Float %}
-          {% scalar_type = klass <= ::Int ? "integer" : "number" %}
-          {% scalar_format = klass.stringify %}
-        {% elsif klass <= ::Time %}
-          {% scalar_type = "string" %}
-          {% scalar_format = "date-time" %}
-        {% elsif klass <= ::UUID %}
-          {% scalar_type = "string" %}
-          {% scalar_format = "uuid" %}
+        # the type and format a property with one type has by itself, null aside.
+        # A structured type has more to its schema than keywords: items, properties, enum values
+        {% own_type = nil %}
+        {% own_format = nil %}
+        {% structured = false %}
+        {% single = members.size == 1 ? members[0] : ::Nil %}
+        {% if single <= ::Nil %}
+        {% elsif single <= ::String || single <= ::Symbol %}
+          {% own_type = "string" %}
+        {% elsif single <= ::Bool %}
+          {% own_type = "boolean" %}
+        {% elsif single <= ::Int || single <= ::Float %}
+          {% own_type = single <= ::Int ? "integer" : "number" %}
+          {% own_format = single.stringify %}
+        {% elsif single <= ::Time %}
+          {% own_type = "string" %}
+          {% own_format = "date-time" %}
+        {% elsif single <= ::UUID %}
+          {% own_type = "string" %}
+          {% own_format = "uuid" %}
+        {% else %}
+          {% structured = true %}
+          {% if single <= ::Array || single <= ::Set || single <= ::Tuple %}
+            {% own_type = "array" %}
+          {% elsif single < ::Enum %}
+            {% own_type = "string" %}
+          {% else %}
+            {% own_type = "object" %}
+          {% end %}
         {% end %}
+        # a structured type keeps its schema when the `type` only repeats what it is
+        {% replaced = type_override && (members.size > 1 || (own_type && !(structured && type_override == own_type))) %}
 
-        {% if accepts_any || (type_override && (members.size > 1 || (scalar_type && !nullable))) %}
+        {% if accepts_any || replaced %}
           # only the arguments say what validates: `JSON::Any` accepts everything, null included,
-          # and a `type` replaces that of the property, along with the format that comes with it
+          # and a `type` replaces the schema of the property, along with the format that comes with it
           {% keywords = {} of Nil => Nil %}
           {% if type_override %}{% keywords[:type] = type_override %}{% end %}
           {% if format_hint %}
             {% keywords[:format] = format_hint %}
-          {% elsif scalar_format && type_override == scalar_type %}
-            {% keywords[:format] = scalar_format %}
+          {% elsif own_format && type_override == own_type %}
+            {% keywords[:format] = own_format %}
           {% end %}
           {% for keyword, value in string_keywords %}{% keywords[keyword] = value %}{% end %}
           {% for keyword, value in number_keywords %}{% keywords[keyword] = value %}{% end %}
@@ -234,17 +248,17 @@ module JSON
         {% elsif klass < Enum %}
           {type: "string",  enum: {{klass.constants.map(&.stringify.underscore)}}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= String || klass <= Symbol %}
-          { type: {{scalar_type}}{% if format_hint %}, format: {{format_hint}}{% end %}{% for keyword, value in string_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}{% if format_hint %}, format: {{format_hint}}{% end %}{% for keyword, value in string_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Bool %}
-          { type: {{scalar_type}}{% if format_hint %}, format: {{format_hint}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}{% if format_hint %}, format: {{format_hint}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Int || klass <= Float %}
-          { type: {{scalar_type}}, format: {{format_hint || scalar_format}}{% for keyword, value in number_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}, format: {{format_hint || own_format}}{% for keyword, value in number_keywords %}, {{keyword.id}}: {{value}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Nil %}
           { type: {{type_override || "null"}}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Time %}
-          { type: {{scalar_type}}, format: {{format_hint || scalar_format}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}, format: {{format_hint || own_format}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= UUID %}
-          { type: {{scalar_type}}, format: {{format_hint || scalar_format}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
+          { type: {{own_type}}, format: {{format_hint || own_format}}{% if pattern %}, pattern: {{pattern}}{% end %}{% if description %}, description: {{description}}{% end %} }
         {% elsif klass <= Hash %}
           {% if klass.type_vars.size == 2 %}
             { type: "object"{% if description %}, description: {{description}}{% end %}, additionalProperties: ::JSON::Schema.introspect({{klass.type_vars[1]}}, nil, {{openapi}}, {{refs}}) }
