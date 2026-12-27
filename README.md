@@ -1,4 +1,4 @@
-# JSON Schema [![CI](https://github.com/spider-gazelle/json-schema/actions/workflows/ci.yml/badge.svg)](https://github.com/spider-gazelle/json-schema/actions/workflows/ci.yml)
+# JSON Schema
 
 Generate JSON Schemas from Crystal types and validate `JSON::Any` values and JSON Lines documents. Output targets JSON Schema 2020-12, with an OpenAPI 3.0 mode.
 
@@ -7,7 +7,7 @@ Generate JSON Schemas from Crystal types and validate `JSON::Any` values and JSO
 ```yaml
 dependencies:
   json-schema:
-    github: spider-gazelle/json-schema
+    github: shpeckman/json-schema
 ```
 
 ## Quick start
