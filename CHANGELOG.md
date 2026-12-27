@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.4.2] - 2026-12-27
+
+### Fixed
+
+- harden validation of untrusted schemas
+
 ## [2.4.0] - 2026-12-26
 
 ### Added
