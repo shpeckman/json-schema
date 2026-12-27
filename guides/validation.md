@@ -16,6 +16,18 @@ validator.validate(JSON.parse("{}")).each { |error| puts error }
 
 A standalone validator resolves local `#` references only. Unknown references, invalid patterns and schemas that are neither objects nor booleans raise `JSON::Schema::InvalidSchemaError` when the validator is built.
 
+### Untrusted schemas
+
+Any malformed schema raises `InvalidSchemaError`, including one that applies itself to the same value endlessly, such as `{"$ref": "#"}`. Recursion into a part of the value, such as a tree of `children`, is fine.
+
+`#validate` and `#valid?` raise `JSON::Schema::LimitError` when a pattern backtracks too much or schema and value are nested too deeply. Rescue both errors when schemas come from others.
+
+Schemas written for JavaScript can hold patterns that PCRE2 does not compile. Pass `check_patterns: false` to ignore `pattern`:
+
+```crystal
+JSON::Schema::Validator.new(schema, check_patterns: false)
+```
+
 Each `JSON::Schema::Error` contains:
 
 - `instance_location`: JSON Pointer of the failing value; an empty string means the root
@@ -38,7 +50,7 @@ validator = registry.validator(
 )
 ```
 
-The fragment can be a JSON Pointer or an anchor. `#includes?(uri)` checks whether a document is registered. `JSON::Schema::Registry.new(other)` copies the documents of *other*, including its format-assertion setting, so a shared base can be extended without changing it.
+The fragment can be a JSON Pointer or an anchor. `#includes?(uri)` checks whether a document is registered. `JSON::Schema::Registry.new(other)` copies the documents of *other*, including its format and pattern settings, so a shared base can be extended without changing it.
 
 `#add` replaces a document with the same URI and drops compiled nodes. Validators built earlier keep their old schemas.
 
@@ -126,7 +138,7 @@ Supported keywords:
 
 Other keywords, including `$schema`, `default`, annotations and `$dynamicRef`, are ignored.
 
-`pattern` uses PCRE2 with search semantics. String lengths count code points.
+`pattern` uses PCRE2 with search semantics, unless disabled with `check_patterns: false`. String lengths count code points.
 
 `format` is an annotation unless format assertion is enabled:
 

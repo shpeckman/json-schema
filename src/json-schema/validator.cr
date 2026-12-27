@@ -6,6 +6,13 @@ module JSON::Schema
   class InvalidSchemaError < Exception
   end
 
+  # Raised when a value cannot be checked within the limits on pattern matching and nesting.
+  #
+  # The value is neither valid nor invalid. Only schemas or values built to exhaust the
+  # validator get here, so treat it as a rejection when either is untrusted.
+  class LimitError < Exception
+  end
+
   # A single failure reported by `Validator#validate`.
   struct Error
     # JSON Pointer to the failing value inside the validated instance; empty for the root.
@@ -36,25 +43,36 @@ module JSON::Schema
   class Registry
     @resources = {} of String => {String, JSON::Any}
     @nodes = {} of String => Node
+    @unverified = [] of Node
+    @depth = 0
+
+    # Compiling one level takes under 2 KiB of stack, of the 8 MiB a fiber has.
+    private MAX_DEPTH = 2000
 
     # Returns `true` when `format` is asserted rather than treated as an annotation.
     getter? assert_formats : Bool
+
+    # Returns `true` when `pattern` is checked rather than treated as an annotation.
+    getter? check_patterns : Bool
 
     # Creates an empty registry; *assert_formats* makes `format` fail on malformed values.
     #
     # Asserted formats: `date-time`, `date`, `time`, `email`, `uri`, `uri-reference`, `uuid`,
     # `ipv4`, `ipv6`, `hostname`, `regex`. Other formats are ignored.
-    def initialize(@assert_formats : Bool = false)
+    #
+    # Without *check_patterns*, `pattern` is ignored, which accepts schemas whose patterns
+    # PCRE2 cannot compile. `patternProperties` always applies.
+    def initialize(@assert_formats : Bool = false, @check_patterns : Bool = true)
     end
 
     # Returns a registry holding the same documents as *other*.
-    def initialize(other : Registry, @assert_formats : Bool = other.assert_formats?)
+    def initialize(other : Registry, @assert_formats : Bool = other.assert_formats?, @check_patterns : Bool = other.check_patterns?)
       @resources = other.@resources.dup
     end
 
     # Adds the schema document *schema* under *uri*, or under its `$id` when *uri* is `nil`.
     #
-    # Raises `InvalidSchemaError` when neither is given.
+    # Raises `InvalidSchemaError` when neither is given, or when an `$id` is not a valid URI.
     def add(schema : JSON::Any, uri : String? = nil) : self
       base = uri || schema.as_h?.try(&.["$id"]?.try(&.as_s?)) ||
              raise InvalidSchemaError.new("Schema has no $id and no uri was given")
@@ -77,13 +95,45 @@ module JSON::Schema
 
     # Returns a validator for the schema at *uri*, which may carry a JSON Pointer or `$anchor` fragment.
     #
-    # Raises `InvalidSchemaError` when the schema, or any schema it references, is missing or malformed.
+    # Raises `InvalidSchemaError` when the schema, or any schema it references, is missing or
+    # malformed, or applies itself to the same value without end, as `{"$ref": "#"}` does.
     def validator(uri : String) : Validator
-      Validator.new(resolve(uri))
+      node = resolve(uri)
+      reject_cycles
+      Validator.new(node)
     rescue ex
       # Drops the half-built nodes, which would otherwise be returned by the next call.
       @nodes.clear
+      @unverified.clear
+      @depth = 0
       raise ex
+    end
+
+    # Raises if a new node reaches itself through keywords that check the same value.
+    #
+    # Older nodes were compiled along with everything they reach, so they cannot be part of
+    # a new cycle. The walk keeps its own stack: a path can be longer than compilation was deep.
+    private def reject_cycles : Nil
+      active = Set(Node).new.compare_by_identity
+      done = Set(Node).new.compare_by_identity
+      stack = [] of {Node, Bool}
+      @unverified.each do |start|
+        stack << {start, false}
+        while entry = stack.pop?
+          node, leaving = entry
+          if leaving
+            active.delete(node)
+            done << node
+          elsif active.includes?(node)
+            raise InvalidSchemaError.new("Schema at #{node.location} applies itself to the same value endlessly")
+          elsif !done.includes?(node)
+            active << node
+            stack << {node, true}
+            node.each_in_place { |child| stack << {child, false} }
+          end
+        end
+      end
+      @unverified.clear
     end
 
     protected def resolve(uri : String) : Node
@@ -99,9 +149,13 @@ module JSON::Schema
 
     protected def compile(schema : JSON::Any, base : String, location : String) : Node
       @nodes[location]? || begin
+        raise InvalidSchemaError.new("Schema at #{location} is nested too deeply") if @depth >= MAX_DEPTH
         node = Node.new(location)
         @nodes[location] = node
+        @unverified << node
+        @depth += 1
         node.build(self, schema, base)
+        @depth -= 1
         node
       end
     end
@@ -140,10 +194,12 @@ module JSON::Schema
 
     # Returns a validator for the standalone schema *schema*.
     #
+    # See `Registry.new` for *assert_formats* and *check_patterns*.
+    #
     # Raises `InvalidSchemaError` when *schema* is malformed or references other documents.
-    def self.new(schema : JSON::Any, assert_formats : Bool = false) : Validator
+    def self.new(schema : JSON::Any, assert_formats : Bool = false, check_patterns : Bool = true) : Validator
       uri = schema.as_h?.try(&.["$id"]?.try(&.as_s?)) || "urn:json-schema:root"
-      Registry.new(assert_formats).add(schema, uri).validator(uri)
+      Registry.new(assert_formats, check_patterns).add(schema, uri).validator(uri)
     end
 
     # Returns a validator for the schema generated from *type*, see `JSON::Schema.document`.
@@ -151,11 +207,13 @@ module JSON::Schema
     # ```
     # JSON::Schema::Validator.new(Array(Int32)).valid?(JSON.parse("[1, 2]")) # => true
     # ```
-    def self.new(type : T.class, assert_formats : Bool = false) : Validator forall T
-      new(JSON::Schema.document(type), assert_formats)
+    def self.new(type : T.class, assert_formats : Bool = false, check_patterns : Bool = true) : Validator forall T
+      new(JSON::Schema.document(type), assert_formats, check_patterns)
     end
 
     # Returns every failure of *value*; empty when *value* is valid.
+    #
+    # Raises `LimitError` when a pattern or the nesting exceeds what can be checked.
     def validate(value : JSON::Any) : Array(Error)
       errors = [] of Error
       @node.check(value, Path.new, errors, nil)
@@ -163,6 +221,8 @@ module JSON::Schema
     end
 
     # Returns `true` when *value* is valid.
+    #
+    # Raises `LimitError` when a pattern or the nesting exceeds what can be checked.
     def valid?(value : JSON::Any) : Bool
       @node.check(value, Path.new, nil, nil)
     end
@@ -176,6 +236,15 @@ module JSON::Schema
     return "#{strip_fragment(base)}#{ref}" if ref.starts_with?('#')
     return ref if ref.matches?(/\A[A-Za-z][A-Za-z0-9+.\-]*:/)
     URI.parse(base).resolve(ref).to_s
+  rescue ex : URI::Error
+    raise InvalidSchemaError.new("Invalid reference #{ref.inspect} in #{base}: #{ex.message}")
+  end
+
+  # Matches *string*, turning an exhausted PCRE2 limit into a `LimitError`.
+  protected def self.matches?(regex : Regex, string : String) : Bool
+    regex.matches?(string)
+  rescue ex : Regex::Error
+    raise LimitError.new("Pattern #{regex.source.inspect} is too expensive to match: #{ex.message}")
   end
 
   protected def self.escape(token : String) : String
@@ -197,6 +266,19 @@ module JSON::Schema
   # Instance location as a stack of reference tokens.
   private class Path
     @tokens = [] of String
+    @depth = 0
+
+    # Checking one level takes under 1.5 KiB of stack, of the 8 MiB a fiber has.
+    private MAX_DEPTH = 4000
+
+    # Counts the nodes being checked, one inside the other.
+    def nest(& : -> Bool) : Bool
+      raise LimitError.new("Value and schema are nested too deeply at #{self}") if @depth >= MAX_DEPTH
+      @depth += 1
+      result = yield
+      @depth -= 1
+      result
+    end
 
     def push(token : String | Int32) : Nil
       @tokens << token.to_s
@@ -217,7 +299,14 @@ module JSON::Schema
     @unevaluated_properties : Node? = nil
     @unevaluated_items : Node? = nil
 
+    getter location : String
+
     def initialize(@location : String)
+    end
+
+    # Yields the nodes that check the same value as this one.
+    def each_in_place(& : Node ->) : Nil
+      @keywords.each { |keyword| keyword.in_place.each { |node| yield node } }
     end
 
     def rejects_all? : Bool
@@ -242,6 +331,10 @@ module JSON::Schema
     end
 
     def check(value : JSON::Any, path : Path, errors : Array(Error)?, seen : Set(String | Int32)?) : Bool
+      path.nest { check_keywords(value, path, errors, seen) }
+    end
+
+    private def check_keywords(value : JSON::Any, path : Path, errors : Array(Error)?, seen : Set(String | Int32)?) : Bool
       if accept = @accept
         return accept
       elsif accept == false
@@ -317,8 +410,20 @@ module JSON::Schema
       @schema[key]?.try { |v| v.as_f? || v.as_i64?.try(&.to_f) }
     end
 
-    private def count(key : String) : Int32?
-      @schema[key]?.try(&.as_i64?).try(&.to_i32)
+    private def count(key : String) : Int64?
+      @schema[key]?.try(&.as_i64?)
+    end
+
+    private def object(key : String) : Hash(String, JSON::Any)?
+      @schema[key]?.try { |v| v.as_h? || raise InvalidSchemaError.new("#{loc(key)} must be an object") }
+    end
+
+    private def string(key : String) : String?
+      @schema[key]?.try { |v| v.as_s? || raise InvalidSchemaError.new("#{loc(key)} must be a string") }
+    end
+
+    private def strings(values : Array(JSON::Any), key : String) : Array(String)
+      values.map { |v| v.as_s? || raise InvalidSchemaError.new("#{loc(key)} must only hold strings") }
     end
 
     private def list(key : String) : Array(JSON::Any)?
@@ -327,7 +432,7 @@ module JSON::Schema
 
     private def compile_type : Nil
       return unless type = @schema["type"]?
-      names = type.as_a?.try(&.map(&.as_s)) || [type.as_s]
+      names = strings(type.as_a? || [type], "type")
       @keywords << TypeKeyword.new(@location, names)
     end
 
@@ -341,22 +446,23 @@ module JSON::Schema
     end
 
     private def compile_object : Nil
-      properties = @schema["properties"]?.try(&.as_h.to_h { |k, v| {k, sub("properties/#{Schema.escape(k)}", v)} })
-      patterns = @schema["patternProperties"]?.try(&.as_h.map { |k, v| {regex(k), sub("patternProperties/#{Schema.escape(k)}", v)} })
+      properties = object("properties").try(&.to_h { |k, v| {k, sub("properties/#{Schema.escape(k)}", v)} })
+      patterns = object("patternProperties").try(&.map { |k, v| {regex(k), sub("patternProperties/#{Schema.escape(k)}", v)} })
       additional = @schema["additionalProperties"]?.try { |v| sub("additionalProperties", v) }
       if properties || patterns || additional
         @keywords << PropertiesKeyword.new(@location, properties || {} of String => Node, patterns || [] of {Regex, Node}, additional)
       end
       if required = list("required")
-        @keywords << RequiredKeyword.new(@location, required.map(&.as_s))
+        @keywords << RequiredKeyword.new(@location, strings(required, "required"))
       end
-      if dependent = @schema["dependentRequired"]?
-        dependent.as_h.each do |key, names|
-          @keywords << DependentRequiredKeyword.new(@location, key, names.as_a.map(&.as_s))
+      if dependent = object("dependentRequired")
+        dependent.each do |key, names|
+          list = names.as_a? || raise InvalidSchemaError.new("#{loc("dependentRequired")} must only hold arrays")
+          @keywords << DependentRequiredKeyword.new(@location, key, strings(list, "dependentRequired"))
         end
       end
-      if dependent = @schema["dependentSchemas"]?
-        dependent.as_h.each do |key, schema|
+      if dependent = object("dependentSchemas")
+        dependent.each do |key, schema|
           @keywords << DependentSchemasKeyword.new(@location, key, sub("dependentSchemas/#{Schema.escape(key)}", schema))
         end
       end
@@ -380,7 +486,7 @@ module JSON::Schema
       end
       @keywords << ItemsKeyword.new(@location, prefix || [] of Node, rest) if prefix || rest
       if contains = @schema["contains"]?
-        @keywords << ContainsKeyword.new(@location, sub("contains", contains), count("minContains") || 1, count("maxContains"))
+        @keywords << ContainsKeyword.new(@location, sub("contains", contains), count("minContains") || 1_i64, count("maxContains"))
       end
       min, max = count("minItems"), count("maxItems")
       @keywords << SizeKeyword.new(@location, :items, min, max) if min || max
@@ -400,8 +506,8 @@ module JSON::Schema
     private def compile_string : Nil
       min, max = count("minLength"), count("maxLength")
       @keywords << SizeKeyword.new(@location, :length, min, max) if min || max
-      if pattern = @schema["pattern"]?
-        @keywords << PatternKeyword.new(@location, regex(pattern.as_s))
+      if @registry.check_patterns? && (pattern = string("pattern"))
+        @keywords << PatternKeyword.new(@location, regex(pattern))
       end
       if @registry.assert_formats? && (format = @schema["format"]?.try(&.as_s?)) && FormatKeyword.known?(format)
         @keywords << FormatKeyword.new(@location, format)
@@ -409,7 +515,7 @@ module JSON::Schema
     end
 
     private def compile_applicators : Nil
-      if ref = @schema["$ref"]?.try(&.as_s)
+      if ref = string("$ref")
         @keywords << RefKeyword.new(@location, @registry.resolve(Schema.resolve_uri(@base, ref)))
       end
       {"allOf", "anyOf", "oneOf"}.each do |key|
@@ -439,6 +545,11 @@ module JSON::Schema
     end
 
     abstract def check(value : JSON::Any, path : Path, errors : Array(Error)?, seen : Set(String | Int32)?) : Bool
+
+    # The nodes this keyword applies to the value itself, rather than to a part of it.
+    def in_place : Array(Node)
+      [] of Node
+    end
 
     protected def fail(path : Path, errors : Array(Error)?, keyword : String, message : String) : Bool
       errors << Error.new(path.to_s, "#{@location}/#{keyword}", keyword, message) if errors
@@ -514,7 +625,7 @@ module JSON::Schema
           ok = false unless child(node, item, key, path, errors)
         end
         @patterns.each do |(regex, node)|
-          next unless regex.matches?(key)
+          next unless Schema.matches?(regex, key)
           matched = true
           ok = false unless child(node, item, key, path, errors)
         end
@@ -574,6 +685,10 @@ module JSON::Schema
       super(location)
     end
 
+    def in_place : Array(Node)
+      [@node]
+    end
+
     def check(value, path, errors, seen) : Bool
       return true unless (hash = value.as_h?) && hash.has_key?(@key)
       @node.check(value, path, errors, seen)
@@ -594,7 +709,7 @@ module JSON::Schema
   end
 
   private class SizeKeyword < Keyword
-    def initialize(location : String, @kind : Symbol, @min : Int32?, @max : Int32?)
+    def initialize(location : String, @kind : Symbol, @min : Int64?, @max : Int64?)
       super(location)
     end
 
@@ -651,7 +766,7 @@ module JSON::Schema
   end
 
   private class ContainsKeyword < Keyword
-    def initialize(location : String, @node : Node, @min : Int32, @max : Int32?)
+    def initialize(location : String, @node : Node, @min : Int64, @max : Int64?)
       super(location)
     end
 
@@ -731,7 +846,7 @@ module JSON::Schema
 
     def check(value, path, errors, seen) : Bool
       string = value.as_s? || return true
-      return true if @regex.matches?(string)
+      return true if Schema.matches?(@regex, string)
       fail(path, errors, "pattern", "Expected to match #{@regex.source.inspect}")
     end
   end
@@ -814,6 +929,10 @@ module JSON::Schema
       super(location)
     end
 
+    def in_place : Array(Node)
+      [@node]
+    end
+
     def check(value, path, errors, seen) : Bool
       @node.check(value, path, errors, seen)
     end
@@ -822,6 +941,10 @@ module JSON::Schema
   private class CombinatorKeyword < Keyword
     def initialize(location : String, @kind : String, @nodes : Array(Node))
       super(location)
+    end
+
+    def in_place : Array(Node)
+      @nodes
     end
 
     def check(value, path, errors, seen) : Bool
@@ -903,6 +1026,10 @@ module JSON::Schema
       super(location)
     end
 
+    def in_place : Array(Node)
+      [@node]
+    end
+
     def check(value, path, errors, seen) : Bool
       return true unless @node.check(value, path, nil, nil)
       fail(path, errors, "not", "Must not match the excluded schema")
@@ -912,6 +1039,10 @@ module JSON::Schema
   private class ConditionKeyword < Keyword
     def initialize(location : String, @if : Node, @then : Node?, @else : Node?)
       super(location)
+    end
+
+    def in_place : Array(Node)
+      [@if, @then, @else].compact
     end
 
     def check(value, path, errors, seen) : Bool
