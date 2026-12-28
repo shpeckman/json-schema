@@ -132,9 +132,7 @@ module RefA
   end
 end
 
-module RefB
-  module RefC
-  end
+module RefB::RefC
 end
 
 module RefC

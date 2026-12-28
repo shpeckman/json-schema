@@ -1,12 +1,11 @@
 require "json"
 require "uuid"
 
-module JSON
-  module Schema
-    # pass a `JSON::Schema::Definitions` as `refs` to have nested JSON::Serializable
-    # types and enums emitted as `$ref`s, with their definitions collected in `refs`
-    def json_schema(openapi : Bool? = nil, refs : R = nil) forall R
-      {% begin %}
+module JSON::Schema
+  # pass a `JSON::Schema::Definitions` as `refs` to have nested JSON::Serializable
+  # types and enums emitted as `$ref`s, with their definitions collected in `refs`
+  def json_schema(openapi : Bool? = nil, refs : R = nil) forall R
+    {% begin %}
         {% refs = R == Nil ? nil : "refs".id %}
         {% properties = {} of Nil => Nil %}
         {% for ivar in @type.instance_vars %}
@@ -60,11 +59,11 @@ module JSON
           }
         {% end %}
       {% end %}
-    end
+  end
 
-    # `refs`, when provided, is an expression that evaluates to a `JSON::Schema::Definitions`.
-    # `nullable` has the schema accept null too, whether or not the type does
-    macro introspect(klass, args = nil, openapi = nil, refs = nil, nullable = false)
+  # `refs`, when provided, is an expression that evaluates to a `JSON::Schema::Definitions`.
+  # `nullable` has the schema accept null too, whether or not the type does
+  macro introspect(klass, args = nil, openapi = nil, refs = nil, nullable = false)
       {% format_hint = (args && args[:format]) %}
       {% type_override = (args && args[:type]) %}
       {% pattern = (args && args[:pattern]) %}
@@ -281,12 +280,11 @@ module JSON
         {% end %}
       {% end %}
     end
-  end
+end
 
-  module Serializable
-    macro included
-      extend JSON::Schema
-    end
+module JSON::Serializable
+  macro included
+    extend JSON::Schema
   end
 end
 
