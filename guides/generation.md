@@ -1,3 +1,9 @@
+---
+title: Generating schemas
+description: Type mappings, field annotations, OpenAPI, definitions and standalone documents
+tags: [schemas, openapi]
+---
+
 # Generating schemas
 
 `json-schema` converts Crystal types into JSON Schema 2020-12, the dialect used by OpenAPI 3.1 and MCP. Pass `openapi: true` (or `true` to `.json_schema`) for the OpenAPI 3.0 dialect: `nullable` instead of a `null` type, tuples as a single `items` schema and boolean exclusive bounds.

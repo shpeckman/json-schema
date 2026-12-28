@@ -1,3 +1,9 @@
+---
+title: Validating values and JSON Lines
+description: Registries, errors, untrusted schemas, typed records and supported keywords
+tags: [validation, jsonl]
+---
+
 # Validating values and JSON Lines
 
 `JSON::Schema::Validator` checks `JSON::Any` values against JSON Schema draft 2020-12.

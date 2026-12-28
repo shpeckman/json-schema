@@ -32,3 +32,4 @@ validator.valid?(JSON.parse(%({"name": "Ada"}))) # => true
 
 - [Generating schemas](guides/generation.md): type mappings, field annotations, OpenAPI, definitions and standalone documents
 - [Validating values and JSON Lines](guides/validation.md): registries, errors, typed records and supported keywords
+- [Development](guides/development.md)
